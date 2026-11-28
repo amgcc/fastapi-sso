@@ -241,6 +241,8 @@ async def auth_callback(request: Request) -> RedirectResponse:
         raise HTTPException(
             status_code=401, detail="Unable to retrieve authenticated user information"
         )
+    if user.get("tid") != TENANT_ID:
+        raise HTTPException(status_code=403, detail="User belongs to an unauthorized tenant")
 
     # Store only the identity claims we need.
     user = {
