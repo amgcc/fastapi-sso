@@ -13,6 +13,9 @@
       <h1>Welcome, {{ user.name or "User" }}</h1>
       <div class="actions">
         <a class="button button-secondary" href="/profile">Profile</a>
+        {% if admin_role in user.roles %}
+          <a class="button button-secondary" href="/admin/sessions">Session admin</a>
+        {% endif %}
         <form method="post" action="/logout">
           <button class="button" type="submit">Logout</button>
           <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
@@ -21,9 +24,6 @@
           <button class="button button-secondary" type="submit">Entra Logout</button>
           <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
         </form>
-        {% if admin_role in user.roles %}
-          <a class="button button-secondary" href="/admin/sessions">Session admin</a>
-        {% endif %}
       </div>
     {% endif %}
   </section>

@@ -64,7 +64,7 @@ def test_create_session_stores_normalized_user_for_one_hour(store):
     assert loaded["roles"] == ["App.Reader", "App.Admin"]
     with store.get_connection() as conn:
         row = conn.execute(
-            "SELECT expires_at FROM sessions WHERE session_id = ?",
+            "SELECT expires_at FROM sessions WHERE session_id_hash = ?",
             (stored_id(session_id),),
         ).fetchone()
     expires_at = datetime.fromisoformat(row["expires_at"])
@@ -86,11 +86,11 @@ def test_touch_session_extends_live_expiry_by_one_hour(store):
     original_expiry = (datetime.now(timezone.utc) + timedelta(minutes=5)).isoformat()
     with store.get_connection() as conn:
         conn.execute(
-            "UPDATE sessions SET created_at = ?, expires_at = ? WHERE session_id = ?",
+            "UPDATE sessions SET created_at = ?, expires_at = ? WHERE session_id_hash = ?",
             (created_at, original_expiry, stored_id(session_id)),
         )
         conn.execute(
-            "UPDATE sessions SET created_at = ?, expires_at = ? WHERE session_id = ?",
+            "UPDATE sessions SET created_at = ?, expires_at = ? WHERE session_id_hash = ?",
             (created_at, original_expiry, stored_id(other_id)),
         )
 
@@ -100,8 +100,10 @@ def test_touch_session_extends_live_expiry_by_one_hour(store):
     after = datetime.now(timezone.utc)
 
     with store.get_connection() as conn:
-        rows = conn.execute("SELECT session_id, created_at, expires_at FROM sessions").fetchall()
-    by_id = {row["session_id"]: row for row in rows}
+        rows = conn.execute(
+            "SELECT session_id_hash, created_at, expires_at FROM sessions"
+        ).fetchall()
+    by_id = {row["session_id_hash"]: row for row in rows}
     expires_at = datetime.fromisoformat(by_id[stored_id(session_id)]["expires_at"])
     assert before + timedelta(hours=1) <= expires_at <= after + timedelta(hours=1)
     assert by_id[stored_id(session_id)]["created_at"] == created_at
@@ -114,7 +116,7 @@ def test_touch_session_leaves_expired_row_unchanged(store):
     expired = (datetime.now(timezone.utc) - timedelta(minutes=1)).isoformat()
     with store.get_connection() as conn:
         conn.execute(
-            "UPDATE sessions SET expires_at = ? WHERE session_id = ?",
+            "UPDATE sessions SET expires_at = ? WHERE session_id_hash = ?",
             (expired, stored_id(session_id)),
         )
 
@@ -122,7 +124,7 @@ def test_touch_session_leaves_expired_row_unchanged(store):
 
     with store.get_connection() as conn:
         row = conn.execute(
-            "SELECT expires_at FROM sessions WHERE session_id = ?",
+            "SELECT expires_at FROM sessions WHERE session_id_hash = ?",
             (stored_id(session_id),),
         ).fetchone()
     assert row["expires_at"] == expired
@@ -137,14 +139,14 @@ def test_get_session_deletes_expired_row(store):
     expired = (datetime.now(timezone.utc) - timedelta(seconds=1)).isoformat()
     with store.get_connection() as conn:
         conn.execute(
-            "UPDATE sessions SET expires_at = ? WHERE session_id = ?",
+            "UPDATE sessions SET expires_at = ? WHERE session_id_hash = ?",
             (expired, stored_id(session_id)),
         )
 
     assert store.get_session(session_id) is None
     with store.get_connection() as conn:
         row = conn.execute(
-            "SELECT session_id FROM sessions WHERE session_id = ?",
+            "SELECT session_id_hash FROM sessions WHERE session_id_hash = ?",
             (stored_id(session_id),),
         ).fetchone()
     assert row is None
@@ -165,7 +167,7 @@ def test_delete_session_row_returns_stored_hash(store):
     session_id = store.create_session(user())
     with store.get_connection() as conn:
         row_id = conn.execute(
-            "SELECT rowid FROM sessions WHERE session_id = ?",
+            "SELECT rowid FROM sessions WHERE session_id_hash = ?",
             (stored_id(session_id),),
         ).fetchone()["rowid"]
 
@@ -179,11 +181,11 @@ def test_list_sessions_orders_newest_first_and_marks_current(store):
     newer = store.create_session(user(oid="newer"))
     with store.get_connection() as conn:
         conn.execute(
-            "UPDATE sessions SET created_at = ? WHERE session_id = ?",
+            "UPDATE sessions SET created_at = ? WHERE session_id_hash = ?",
             ("2026-01-01T00:00:00+00:00", stored_id(older)),
         )
         conn.execute(
-            "UPDATE sessions SET created_at = ? WHERE session_id = ?",
+            "UPDATE sessions SET created_at = ? WHERE session_id_hash = ?",
             ("2026-06-01T00:00:00+00:00", stored_id(newer)),
         )
 
@@ -201,7 +203,7 @@ def test_list_and_create_drop_expired_sessions(store):
     expired = (datetime.now(timezone.utc) - timedelta(minutes=5)).isoformat()
     with store.get_connection() as conn:
         conn.execute(
-            "UPDATE sessions SET expires_at = ? WHERE session_id = ?",
+            "UPDATE sessions SET expires_at = ? WHERE session_id_hash = ?",
             (expired, stored_id(expired_id)),
         )
 

@@ -12,7 +12,7 @@ DB_PATH = Path(__file__).resolve().parent / "sessions.db"
 
 CREATE_SESSIONS_TABLE = """
     CREATE TABLE IF NOT EXISTS sessions (
-        session_id TEXT PRIMARY KEY,
+        session_id_hash TEXT PRIMARY KEY,
         user_oid TEXT NOT NULL,
         user_json TEXT NOT NULL,
         created_at TEXT NOT NULL,
@@ -68,16 +68,17 @@ def create_session(user: dict) -> str:
 
     user = with_role_list(user)
     session_id = secrets.token_urlsafe(32)
+    session_id_hash = hash_session_id(session_id)
     now = datetime.now(timezone.utc)
     expires_at = now + timedelta(hours=1)
     q = """
         INSERT INTO sessions
-            (session_id, user_oid, user_json, created_at, expires_at)
+            (session_id_hash, user_oid, user_json, created_at, expires_at)
         VALUES (?, ?, ?, ?, ?)
         """
 
     params = (
-        hash_session_id(session_id),
+        session_id_hash,
         user["oid"],
         json.dumps(user),
         now.isoformat(),
@@ -93,14 +94,15 @@ def create_session(user: dict) -> str:
 
 def touch_session(session_id: str) -> None:
     """Extend a live session so it expires one hour from now."""
+    session_id_hash = hash_session_id(session_id)
     now = datetime.now(timezone.utc)
     expires_at = now + timedelta(hours=1)
     q = """
         UPDATE sessions
         SET expires_at = ?
-        WHERE session_id = ? AND expires_at > ?
+        WHERE session_id_hash = ? AND expires_at > ?
         """
-    params = (expires_at.isoformat(), hash_session_id(session_id), now.isoformat())
+    params = (expires_at.isoformat(), session_id_hash, now.isoformat())
     with get_connection() as conn:
         conn.execute(q, params)
 
@@ -110,9 +112,10 @@ def get_session(session_id: str | None) -> dict | None:
     if not session_id:
         return None
 
-    params = (hash_session_id(session_id),)
+    session_id_hash = hash_session_id(session_id)
+    params = (session_id_hash,)
     with get_connection() as conn:
-        q = "SELECT user_json, expires_at FROM sessions WHERE session_id = ?"
+        q = "SELECT user_json, expires_at FROM sessions WHERE session_id_hash = ?"
         row = conn.execute(q, params).fetchone()
 
         if row is None:
@@ -121,7 +124,7 @@ def get_session(session_id: str | None) -> dict | None:
         expires_at = datetime.fromisoformat(row["expires_at"])
 
         if datetime.now(timezone.utc) >= expires_at:
-            q = "DELETE FROM sessions WHERE session_id = ?"
+            q = "DELETE FROM sessions WHERE session_id_hash = ?"
             conn.execute(q, params)
             return None
 
@@ -131,8 +134,9 @@ def get_session(session_id: str | None) -> dict | None:
 def delete_session(session_id: str) -> None:
     """Delete the session with this id."""
     with get_connection() as conn:
-        q = "DELETE FROM sessions WHERE session_id = ?"
-        params = (hash_session_id(session_id),)
+        session_id_hash = hash_session_id(session_id)
+        q = "DELETE FROM sessions WHERE session_id_hash = ?"
+        params = (session_id_hash,)
         conn.execute(q, params)
 
 
@@ -141,21 +145,21 @@ def delete_session_row(row_id: int) -> str | None:
 
     params = (row_id,)
     with get_connection() as conn:
-        q = "SELECT session_id FROM sessions WHERE rowid = ?"
+        q = "SELECT session_id_hash FROM sessions WHERE rowid = ?"
         row = conn.execute(q, params).fetchone()
         if row is None:
             return None
         q = "DELETE FROM sessions WHERE rowid = ?"
         conn.execute(q, params)
-        return row["session_id"]
+        return row["session_id_hash"]
 
 
 def list_sessions(current_session_id: str | None = None) -> list[dict]:
     """Return active sessions, newest first, marking the caller's session."""
 
-    current_hash = hash_session_id(current_session_id) if current_session_id else None
+    current_session_id_hash = hash_session_id(current_session_id) if current_session_id else None
     q = """
-        SELECT rowid, session_id, user_json, created_at, expires_at
+        SELECT rowid, session_id_hash, user_json, created_at, expires_at
         FROM sessions
         ORDER BY created_at DESC
         """
@@ -167,7 +171,7 @@ def list_sessions(current_session_id: str | None = None) -> list[dict]:
         return [
             {
                 "id": row["rowid"],
-                "is_current": row["session_id"] == current_hash,
+                "is_current": row["session_id_hash"] == current_session_id_hash,
                 "user": with_role_list(json.loads(row["user_json"])),
                 "created_at": datetime.fromisoformat(row["created_at"]),
                 "expires_at": datetime.fromisoformat(row["expires_at"]),
