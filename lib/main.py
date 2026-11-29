@@ -176,13 +176,12 @@ async def require_csrf(
     session_id = request.cookies.get("session_id")
     if not session_id:
         raise HTTPException(status_code=403, detail="Session id not found")
-    validate_csrf_token(session_id, csrf_token)
+
+    if not validate_csrf_token(session_id, csrf_token):
+        raise HTTPException(status_code=403, detail="Invalid CSRF token")
 
 
 def get_csrf_token(request: Request) -> str:
-    if "csrf_token" not in request.session:
-        request.session["csrf_token"] = secrets.token_urlsafe(32)
-
     return request.session["csrf_token"]
 
 
@@ -258,7 +257,8 @@ async def auth_callback(request: Request) -> RedirectResponse:
     # Start a fresh application session after successful authentication.
     request.session.clear()
 
-    session_id = create_session(user)
+    session_id, csrf_token = create_session(user)
+    request.session["csrf_token"] = csrf_token
 
     response = RedirectResponse("/", status_code=302)
     touch_session_cookie(session_id, response)
