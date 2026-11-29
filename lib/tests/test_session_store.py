@@ -6,7 +6,7 @@ import session_store
 
 
 def stored_id(session_id: str) -> str:
-    return session_store.hash_session_id(session_id)
+    return session_store.hash_sha256(session_id)
 
 
 def user(**overrides) -> dict:

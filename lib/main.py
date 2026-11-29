@@ -22,11 +22,12 @@ from session_store import (
     create_session,
     delete_session,
     delete_session_row,
-    hash_session_id,
     get_session,
+    hash_sha256,
     initialize_database,
     list_sessions,
     touch_session,
+    validate_csrf_token,
 )
 
 load_dotenv()
@@ -172,10 +173,10 @@ async def require_csrf(
     request: Request,
     csrf_token: str = Form(...),
 ) -> None:
-    expected = request.session.get("csrf_token")
-
-    if not expected or not secrets.compare_digest(csrf_token, expected):
-        raise HTTPException(status_code=403, detail="Invalid CSRF token")
+    session_id = request.cookies.get("session_id")
+    if not session_id:
+        raise HTTPException(status_code=403, detail="Session id not found")
+    validate_csrf_token(session_id, csrf_token)
 
 
 def get_csrf_token(request: Request) -> str:
@@ -256,7 +257,6 @@ async def auth_callback(request: Request) -> RedirectResponse:
 
     # Start a fresh application session after successful authentication.
     request.session.clear()
-    request.session["csrf_token"] = secrets.token_urlsafe(32)
 
     session_id = create_session(user)
 
@@ -344,7 +344,7 @@ async def admin_delete_session(
 
     session_id = request.cookies.get("session_id")
     removed = delete_session_row(session_row_id)
-    if session_id and removed == hash_session_id(session_id):
+    if session_id and removed == hash_sha256(session_id):
         return clear_local_session(request, RedirectResponse("/", status_code=303))
 
     return RedirectResponse("/admin/sessions", status_code=303)

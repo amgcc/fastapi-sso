@@ -13,6 +13,7 @@ DB_PATH = Path(__file__).resolve().parent / "sessions.db"
 CREATE_SESSIONS_TABLE = """
     CREATE TABLE IF NOT EXISTS sessions (
         session_id_hash TEXT PRIMARY KEY,
+        csrf_token_hash TEXT NOT NULL,
         user_oid TEXT NOT NULL,
         user_json TEXT NOT NULL,
         created_at TEXT NOT NULL,
@@ -26,9 +27,9 @@ CREATE_SESSIONS_USER_OID_INDEX = """
 """
 
 
-def hash_session_id(session_id: str) -> str:
-    """Return the SHA-256 hash of a session ID."""
-    return hashlib.sha256(session_id.encode("utf-8")).hexdigest()
+def hash_sha256(value: str) -> str:
+    """Return the SHA-256 hash of the input."""
+    return hashlib.sha256(value.encode("utf-8")).hexdigest()
 
 
 def get_connection() -> sqlite3.Connection:
@@ -68,17 +69,20 @@ def create_session(user: dict) -> str:
 
     user = with_role_list(user)
     session_id = secrets.token_urlsafe(32)
-    session_id_hash = hash_session_id(session_id)
+    session_id_hash = hash_sha256(session_id)
+    csrf_token = secrets.token_urlsafe(32)
+    csrf_token_hash = hash_sha256(csrf_token)
     now = datetime.now(timezone.utc)
     expires_at = now + timedelta(hours=1)
     q = """
         INSERT INTO sessions
-            (session_id_hash, user_oid, user_json, created_at, expires_at)
-        VALUES (?, ?, ?, ?, ?)
+            (session_id_hash, csrf_token_hash, user_oid, user_json, created_at, expires_at)
+        VALUES (?, ?, ?, ?, ?, ?)
         """
 
     params = (
         session_id_hash,
+        csrf_token_hash,
         user["oid"],
         json.dumps(user),
         now.isoformat(),
@@ -94,7 +98,7 @@ def create_session(user: dict) -> str:
 
 def touch_session(session_id: str) -> None:
     """Extend a live session so it expires one hour from now."""
-    session_id_hash = hash_session_id(session_id)
+    session_id_hash = hash_sha256(session_id)
     now = datetime.now(timezone.utc)
     expires_at = now + timedelta(hours=1)
     q = """
@@ -112,7 +116,7 @@ def get_session(session_id: str | None) -> dict | None:
     if not session_id:
         return None
 
-    session_id_hash = hash_session_id(session_id)
+    session_id_hash = hash_sha256(session_id)
     params = (session_id_hash,)
     with get_connection() as conn:
         q = "SELECT user_json, expires_at FROM sessions WHERE session_id_hash = ?"
@@ -134,7 +138,7 @@ def get_session(session_id: str | None) -> dict | None:
 def delete_session(session_id: str) -> None:
     """Delete the session with this id."""
     with get_connection() as conn:
-        session_id_hash = hash_session_id(session_id)
+        session_id_hash = hash_sha256(session_id)
         q = "DELETE FROM sessions WHERE session_id_hash = ?"
         params = (session_id_hash,)
         conn.execute(q, params)
@@ -157,7 +161,7 @@ def delete_session_row(row_id: int) -> str | None:
 def list_sessions(current_session_id: str | None = None) -> list[dict]:
     """Return active sessions, newest first, marking the caller's session."""
 
-    current_session_id_hash = hash_session_id(current_session_id) if current_session_id else None
+    current_session_id_hash = hash_sha256(current_session_id) if current_session_id else None
     q = """
         SELECT rowid, session_id_hash, user_json, created_at, expires_at
         FROM sessions
@@ -178,3 +182,33 @@ def list_sessions(current_session_id: str | None = None) -> list[dict]:
             }
             for row in rows
         ]
+
+
+def validate_csrf_token(session_id: str, csrf_token: str) -> bool:
+    """Validate a CSRF token against the active session."""
+
+    session_id_hash = hash_sha256(session_id)
+    csrf_token_hash = hash_sha256(csrf_token)
+
+    q = """
+        SELECT csrf_token_hash
+        FROM sessions
+        WHERE session_id_hash = ?
+          AND expires_at > ?
+    """
+
+    params = (
+        session_id_hash,
+        datetime.now(timezone.utc).isoformat(),
+    )
+
+    with get_connection() as conn:
+        row = conn.execute(q, params).fetchone()
+
+    return bool(
+        row
+        and secrets.compare_digest(
+            csrf_token_hash,
+            row["csrf_token_hash"],
+        )
+    )
